@@ -1,0 +1,144 @@
+"""How the recorded momentum picks have done since the day they were recorded.
+
+scripts/record_momentum.py writes each month's top band, at that day's prices,
+to history/momentum_picks.xlsx (one tab per month). This module reads a month
+back and measures every pick from its price date to the latest close, against
+the benchmark over the same dates.
+
+Returns use split/bonus-adjusted closes from the price store at BOTH ends, so a
+split after the record does not read as a crash. The price written in the
+record is shown alongside; where the store has no close for the price date the
+record's own price is used instead.
+
+Equal weight, no costs, no exits: this is "what the list did", not what a
+traded book would have earned.
+"""
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+import pandas as pd
+
+PATH = Path(__file__).resolve().parents[1] / "history" / "momentum_picks.xlsx"
+
+
+def months(path: Path = PATH) -> list[str]:
+    """Tab names in workbook order (oldest first); empty if nothing recorded."""
+    if not Path(path).exists():
+        return []
+    from openpyxl import load_workbook
+    wb = load_workbook(path, read_only=True)
+    try:
+        return list(wb.sheetnames)
+    finally:
+        wb.close()
+
+
+def load_month(sheet: str, path: Path = PATH) -> pd.DataFrame:
+    df = pd.read_excel(path, sheet_name=sheet)
+    for c in ("recorded_on", "price_date"):
+        if c in df:
+            df[c] = pd.to_datetime(df[c]).dt.date
+    return df
+
+
+def recent_symbols(n_months: int = 3, path: Path = PATH) -> set[str]:
+    """Every symbol in the last few recorded months -- so their fundamentals
+    get fetched and the Quality column has something to show."""
+    out: set[str] = set()
+    for sheet in months(path)[-n_months:]:
+        try:
+            out |= set(load_month(sheet, path)["symbol"].dropna().astype(str))
+        except Exception:
+            continue
+    return out
+
+
+def _close_on(df: pd.DataFrame, day: dt.date) -> float | None:
+    """Close on `day`, or the last one before it (a holiday record)."""
+    if df is None or df.empty:
+        return None
+    s = df[df["date"] <= day]
+    return float(s["close"].iloc[-1]) if not s.empty else None
+
+
+def performance(month: pd.DataFrame, con=None) -> tuple[pd.DataFrame, dict]:
+    """One row per pick, plus the benchmark's move over the same dates.
+
+    Returns (table, bench) where bench = {name, start, end, last_date, ret_pct}.
+    """
+    from data import store
+    con = con or store.connect()
+    if month.empty:
+        return pd.DataFrame(), {}
+    start = month["price_date"].iloc[0]
+    bench_name = month["benchmark"].iloc[0] if "benchmark" in month else None
+    bidx = store.load_index(con, bench_name) if bench_name else pd.DataFrame()
+    b_start = _close_on(bidx, start) if not bidx.empty else None
+    if b_start is None and "benchmark_close" in month:
+        b_start = month["benchmark_close"].iloc[0]
+    b_end = float(bidx["close"].iloc[-1]) if not bidx.empty else None
+    b_last = bidx["date"].iloc[-1] if not bidx.empty else None
+    b_ret = 100 * (b_end / b_start - 1) if b_start and b_end else None
+
+    rows = []
+    for _, p in month.iterrows():
+        sym = str(p["symbol"])
+        px = store.load_prices(con, sym, adjusted=True)
+        entry = _close_on(px, start)
+        if entry is None:
+            entry = p.get("price")
+        last = float(px["close"].iloc[-1]) if not px.empty else None
+        last_date = px["date"].iloc[-1] if not px.empty else None
+        ret = 100 * (last / entry - 1) if entry and last else None
+        # Index return to the stock's own last close, so a suspended or
+        # stale stock is not compared with a longer index run.
+        b_to = _close_on(bidx, last_date) if last_date and not bidx.empty else None
+        b_r = 100 * (b_to / b_start - 1) if b_to and b_start else None
+        worst = None
+        if not px.empty and entry:
+            since = px[px["date"] > start]
+            if not since.empty:
+                worst = 100 * (float(since["close"].min()) / entry - 1)
+        rows.append({
+            "symbol": sym, "list": p.get("list"),
+            "rank_main": p.get("rank_main"), "rank_cmp": p.get("rank_cmp"),
+            "rec_price": p.get("price"), "last_price": last,
+            "last_date": last_date, "ret_pct": ret,
+            "bench_pct": b_r,
+            "excess_pct": ret - b_r if ret is not None and b_r is not None else None,
+            "worst_pct": worst, "sector": p.get("sector"),
+        })
+    out = pd.DataFrame(rows).sort_values("ret_pct", ascending=False,
+                                         na_position="last")
+    return out.reset_index(drop=True), {
+        "name": bench_name, "start": start, "last_date": b_last, "ret_pct": b_ret}
+
+
+def summary(table: pd.DataFrame, n_hold: int | None = None) -> pd.DataFrame:
+    """Equal-weight averages by group: everything, each list, and the main
+    ranking's top n (what the monthly strategy would actually hold)."""
+    if table.empty:
+        return pd.DataFrame()
+    groups = [("All picks", table)]
+    if n_hold:
+        groups.append((f"Main rank top {n_hold} (the strategy's book)",
+                       table[table["rank_main"].fillna(10**6) <= n_hold]))
+    for name in ["Both", *sorted(x for x in table["list"].dropna().unique()
+                                 if x != "Both")]:
+        groups.append((name, table[table["list"] == name]))
+    rows = []
+    for name, g in groups:
+        g = g.dropna(subset=["ret_pct"])
+        if g.empty:
+            continue
+        ex = g["excess_pct"].dropna()
+        rows.append({
+            "group": name, "n": len(g),
+            "avg_ret": g["ret_pct"].mean(), "median_ret": g["ret_pct"].median(),
+            "avg_excess": ex.mean() if not ex.empty else None,
+            "beat_index": 100 * (ex > 0).mean() if not ex.empty else None,
+            "up": 100 * (g["ret_pct"] > 0).mean(),
+        })
+    return pd.DataFrame(rows)

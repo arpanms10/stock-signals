@@ -223,11 +223,14 @@ def fetch_rows(sym: str, quarter: str, quarters: int = 6, yahoo_only: bool = Fal
 def default_symbols(existing) -> list[str]:
     """What to fetch when --symbols is not given.
 
-    The symbols already in the sheet, plus every current holding and the
-    watch list. Using the sheet alone meant an empty sheet fetched nothing,
-    so the first run (and the UI's Refresh fundamentals) could never fill it.
+    The symbols already in the sheet, plus every current holding, the watch
+    list and the last three months of recorded momentum picks. Using the sheet
+    alone meant an empty sheet fetched nothing, so the first run (and the UI's
+    Refresh fundamentals) could never fill it -- and every momentum pick read
+    "Not fetched".
     """
     from book import portfolio, watching
+    from records import momentum_record
     syms = set(existing["symbol"].dropna().astype(str))
     try:
         syms |= {str(h.get("tradingsymbol") or h.get("symbol")).strip().upper()
@@ -239,6 +242,10 @@ def default_symbols(existing) -> list[str]:
         syms |= {s.strip().upper() for s in watching.symbols()}
     except Exception as exc:
         print(f"Watch list not read ({type(exc).__name__}: {exc})")
+    try:
+        syms |= {s.strip().upper() for s in momentum_record.recent_symbols()}
+    except Exception as exc:
+        print(f"Momentum picks not read ({type(exc).__name__}: {exc})")
     return sorted(s for s in syms if s)
 
 

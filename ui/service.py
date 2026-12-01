@@ -74,8 +74,14 @@ def _levels(row, cfg) -> dict:
     return out
 
 
-def build(universe: str = "nifty200", universe_size: int = 200) -> Snapshot:
-    """Compute the full picture. Slow; the caller caches it."""
+def build(universe: str = "nifty200", universe_size: int = 200,
+          upto: dt.date | None = None) -> Snapshot:
+    """Compute the full picture. Slow; the caller caches it.
+
+    `upto` rebuilds the picture as it stood on that date: market days, price
+    histories and the index are cut there. Used to re-record a month whose
+    record was lost; watch-list state is not written in that mode.
+    """
     cfg = timing.load_config()
     con = store.connect()
     mkt = bc.connect(str(ROOT / "data" / "market.db"))
@@ -89,6 +95,8 @@ def build(universe: str = "nifty200", universe_size: int = 200) -> Snapshot:
         sectors = {}
 
     days = sorted(bc.have_days(mkt))
+    if upto is not None:
+        days = [d for d in days if d <= upto.isoformat()]
     as_of = dt.date.fromisoformat(days[-1]) if days else dt.date.today()
     equities = bc.require_equity_symbols(mkt)
     # The exclusion file is a human-readable record; the ISIN map is the
@@ -98,6 +106,12 @@ def build(universe: str = "nifty200", universe_size: int = 200) -> Snapshot:
     pool = bc.universe_on(mkt, as_of, top_n=universe_size) if days else []
     allsyms = sorted(set(pool) | set(holdings))
     frames = pipeline.scored_frames(con, allsyms, cfg)
+    if upto is not None:
+        # Indicators only look back, so computing on the full history and
+        # cutting afterwards gives the same values as computing on the cut.
+        frames = {s: f[f["date"] <= upto].reset_index(drop=True)
+                  for s, f in frames.items()}
+        frames = {s: f for s, f in frames.items() if not f.empty}
 
     panel = mom.build_panel(frames, cfg, last_only=True)
     ranked = mom.rank_on(panel, max(panel["date"]), cfg, eligible=equities) \
@@ -123,6 +137,8 @@ def build(universe: str = "nifty200", universe_size: int = 200) -> Snapshot:
     qual = fu.score_all(sorted(set(allsyms)), sectors)
 
     bench = store.load_index(con, cfg["signals"]["regime_index"])
+    if upto is not None and not bench.empty:
+        bench = bench[bench["date"] <= upto]
     detail = rm.regime_note(bench, cfg)
     # No index history yet (a new install) is "unknown", not risk-off.
     regime = ("RISK-ON" if "RISK-ON" in detail else
@@ -299,8 +315,9 @@ def build(universe: str = "nifty200", universe_size: int = 200) -> Snapshot:
             f = pipeline.scored_frames(con, [sym], cfg).get(sym)
         if f is not None and not f.empty:
             watch_prices[sym] = float(f["close"].iloc[-1])
-    wg.fill_missing_baselines(watch_prices)
-    wg.update_from_store(con)
+    if upto is None:
+        wg.fill_missing_baselines(watch_prices)
+        wg.update_from_store(con)
     watching = wg.report(watch_prices)
 
     freshness = freshness_checks(con, mkt)

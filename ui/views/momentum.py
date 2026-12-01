@@ -7,7 +7,10 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from records import momentum_record as mr
 from ui import state
+
+SCREENER = "https://www.screener.in/company/{}/"
 
 
 def render() -> None:
@@ -50,17 +53,22 @@ def render() -> None:
         if held_only:
             view = view[view["held"]]
 
+        view = view.assign(link=[SCREENER.format(s) for s in view["symbol"]])
+        cols = ["symbol", "status", "rank_main", "score_main", "rank_cmp",
+                "score_cmp", "price", "ret_main", "ret_cmp", "ret_1m", "vol",
+                "quality", "quality_note", "link", "results", "sector", "held"]
+        # The note only explains a blank Quality bar; drop it when none is blank.
+        if not (view["quality_note"] != "").any():
+            cols.remove("quality_note")
         st.dataframe(
-            view[["symbol", "status", "rank_main", "score_main", "rank_cmp",
-                  "score_cmp", "price", "ret_main", "ret_cmp", "ret_1m", "vol",
-                  "quality", "quality_note", "results", "sector", "held"]]
+            view[cols]
             .rename(columns={
                 "symbol": "Stock", "status": "On list",
                 "rank_main": f"{a}M rank", "score_main": f"{a}M score",
                 "rank_cmp": f"{b}M rank", "score_cmp": f"{b}M score",
                 "price": "Price", "ret_main": f"{a}M %", "ret_cmp": f"{b}M %",
                 "ret_1m": "1M %", "vol": "Vol %", "quality": "Quality",
-                "sector": "Sector", "held": "Held"}),
+                "sector": "Sector", "held": "Held", "link": "Fundamentals"}),
             hide_index=True, width='stretch',
             height=min(38 + 35 * len(view), 1100),
             column_config={
@@ -88,11 +96,18 @@ def render() -> None:
                 "Quality": st.column_config.ProgressColumn(
                     min_value=0, max_value=100, format="%d"),
                 "quality_note": state.QUALITY_NOTE,
+                "Fundamentals": st.column_config.LinkColumn(
+                    display_text="screener.in",
+                    help="The company's results, ratios and shareholding on "
+                         "screener.in -- the detail behind the Quality score"),
                 "results": state.RESULTS_COL,
                 "Held": st.column_config.CheckboxColumn(),
             })
         st.caption("Scores are only comparable within one column: a 9M and a "
                    "12M score measure different windows.")
+        _fetch_missing(t)
+
+        _performance()
 
         with st.expander("How has each approach done?"):
             st.markdown(
@@ -100,3 +115,114 @@ def render() -> None:
                 "`PYTHONPATH=. .venv/bin/python research/run_pit_momentum.py` "
                 "(add `--shuffle 10` for random-pick controls). "
                 "How to read the output is in `docs/validation.md`.")
+
+
+def _fetch_missing(t: pd.DataFrame) -> None:
+    """One click to fetch fundamentals for the names with no Quality score."""
+    missing = sorted(t.loc[t["quality_note"] == "Not fetched", "symbol"])
+    if not missing:
+        return
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    c1.caption(f"{len(missing)} stock(s) have no fundamentals on file yet: "
+               f"{', '.join(missing)}. The weekly job fetches recorded picks; "
+               "names that joined the list since then need a fetch.")
+    if c2.button(f"Fetch {len(missing)}", key="mom_fetch_fund", width="stretch"):
+        state.run_and_reload("Fetch fundamentals",
+                             ["scripts/fetch_fundamentals.py", "--symbols", *missing])
+
+
+@st.cache_data(ttl=900, show_spinner="Measuring the recorded picks...")
+def _perf(sheet: str, mtime: float):
+    month = mr.load_month(sheet)
+    table, bench = mr.performance(month)
+    n_hold = int(month["n_hold"].iloc[0]) if "n_hold" in month and len(month) else None
+    meta = {"price_date": month["price_date"].iloc[0],
+            "recorded_on": month["recorded_on"].iloc[0], "n_hold": n_hold}
+    return table, bench, mr.summary(table, n_hold), meta
+
+
+def _performance() -> None:
+    st.markdown("#### Performance since recommendation")
+    sheets = mr.months()
+    if not sheets:
+        st.info("No month recorded yet. The weekly job records each month's "
+                "list (scripts/record_momentum.py) into "
+                "history/momentum_picks.xlsx.")
+        return
+    sheet = st.segmented_control("Month recorded", list(reversed(sheets)),
+                                 default=sheets[-1], key="mom_perf_month") \
+        or sheets[-1]
+    table, bench, summ, meta = _perf(sheet, mr.PATH.stat().st_mtime)
+    if table.empty:
+        st.info(f"Nothing recorded in {sheet}.")
+        return
+    rebuilt = meta["recorded_on"] and meta["recorded_on"] > meta["price_date"] \
+        + pd.Timedelta(days=7)
+    st.caption(
+        f"Every stock on the list at the close of **{meta['price_date']:%d %b %Y}**, "
+        f"measured to its latest close (data through {bench.get('last_date')}). "
+        "Equal weight, no costs, no exits -- what the list did, not what a "
+        "traded book would have earned. Prices are split/bonus-adjusted."
+        + (f" This month was rebuilt on {meta['recorded_on']:%d %b %Y} from "
+           "prices up to the date shown, after the original record was lost."
+           if rebuilt else ""))
+
+    all_row = summ.iloc[0]
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Average pick", f"{all_row['avg_ret']:+.1f}%",
+              help=f"Median {all_row['median_ret']:+.1f}%")
+    m2.metric(bench.get("name") or "Benchmark",
+              f"{bench['ret_pct']:+.1f}%" if bench.get("ret_pct") is not None else "--",
+              help="Same start date, to its latest close")
+    m3.metric("Average vs index",
+              f"{all_row['avg_excess']:+.1f} pts"
+              if pd.notna(all_row["avg_excess"]) else "--")
+    m4.metric("Beat the index",
+              f"{all_row['beat_index']:.0f}% of {int(all_row['n'])}"
+              if pd.notna(all_row["beat_index"]) else "--")
+
+    st.dataframe(
+        summ.rename(columns={"group": "Group", "n": "Stocks",
+                             "avg_ret": "Avg %", "median_ret": "Median %",
+                             "avg_excess": "Avg vs index", "beat_index": "Beat index",
+                             "up": "Up"}),
+        hide_index=True, width="stretch",
+        column_config={
+            "Avg %": st.column_config.NumberColumn(format="%+.1f%%"),
+            "Median %": st.column_config.NumberColumn(format="%+.1f%%"),
+            "Avg vs index": st.column_config.NumberColumn(
+                format="%+.1f", help="Average of each pick's return minus the "
+                                     "index's over the same dates, in points"),
+            "Beat index": st.column_config.NumberColumn(format="%.0f%%"),
+            "Up": st.column_config.NumberColumn(
+                format="%.0f%%", help="Share of picks above their recorded price"),
+        })
+
+    st.dataframe(
+        table.rename(columns={
+            "symbol": "Stock", "list": "On list", "rank_main": "Main rank",
+            "rank_cmp": "Cmp rank", "rec_price": "Price then",
+            "last_price": "Price now", "last_date": "As of", "ret_pct": "Return",
+            "bench_pct": "Index", "excess_pct": "vs index",
+            "worst_pct": "Worst", "sector": "Sector"}),
+        hide_index=True, width="stretch",
+        height=min(38 + 35 * len(table), 900),
+        column_config={
+            "Main rank": st.column_config.NumberColumn(format="%d"),
+            "Cmp rank": st.column_config.NumberColumn(format="%d"),
+            "Price then": st.column_config.NumberColumn(
+                format="₹%.2f", help="As recorded on the day"),
+            "Price now": st.column_config.NumberColumn(format="₹%.2f"),
+            "Return": st.column_config.NumberColumn(
+                format="%+.1f%%", help="From the recorded day's close, "
+                                       "split/bonus-adjusted"),
+            "Index": st.column_config.NumberColumn(
+                format="%+.1f%%", help="Benchmark over the same dates"),
+            "vs index": st.column_config.NumberColumn(format="%+.1f"),
+            "Worst": st.column_config.NumberColumn(
+                format="%+.1f%%", help="Lowest close since the record, vs the "
+                                       "price then"),
+        })
+    st.caption("One month is far too short to judge the strategy; the point "
+               "is to build the record. Each month adds a tab, and the "
+               "earliest ones become meaningful after six to twelve months.")

@@ -21,6 +21,9 @@ and holdings do not.
 
     PYTHONPATH=. .venv/bin/python scripts/record_momentum.py
     PYTHONPATH=. .venv/bin/python scripts/record_momentum.py --force     # redo this month
+    PYTHONPATH=. .venv/bin/python scripts/record_momentum.py --as-of 2026-11-20
+        # rebuild a lost month from prices up to that date (recorded_on stays
+        # today, so the record says it was rebuilt rather than taken live)
 """
 from __future__ import annotations
 import sys as _sys; from pathlib import Path as _P; _sys.path.insert(0, str(_P(__file__).resolve().parents[1]))  # run from anywhere
@@ -128,13 +131,16 @@ def main() -> None:
     ap.add_argument("--force", action="store_true",
                     help="replace this month's record instead of keeping it")
     ap.add_argument("--path", type=Path, default=HISTORY)
+    ap.add_argument("--as-of", type=dt.date.fromisoformat, default=None,
+                    help="rank on prices up to this date (YYYY-MM-DD), to "
+                         "rebuild a month whose record was lost")
     args = ap.parse_args()
 
     from data import store
     from scoring import timing
     from ui import service
 
-    snap = service.build(universe_size=args.universe_size)
+    snap = service.build(universe_size=args.universe_size, upto=args.as_of)
     sheet = sheet_name(snap.as_of)
     if sheet in recorded_months(args.path) and not args.force:
         print(f"'{sheet}' already recorded in {args.path} -- the first snapshot "

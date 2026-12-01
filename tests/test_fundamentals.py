@@ -228,7 +228,9 @@ def test_fetch_defaults_cover_holdings_when_the_sheet_is_empty(monkeypatch):
     monkeypatch.setattr(portfolio, "load_holdings",
                         lambda: [{"tradingsymbol": "tcs"}, {"symbol": "INFY"}, {}])
     monkeypatch.setattr(watching, "symbols", lambda: ["cupid"])
+    from records import momentum_record
+    monkeypatch.setattr(momentum_record, "recent_symbols", lambda: {"welcorp"})
     empty = pd.DataFrame(columns=fu.COLUMNS)
-    assert ff.default_symbols(empty) == ["CUPID", "INFY", "TCS"]
+    assert ff.default_symbols(empty) == ["CUPID", "INFY", "TCS", "WELCORP"]
     sheet = pd.DataFrame({"symbol": ["ITC"]})
     assert "ITC" in ff.default_symbols(sheet)
