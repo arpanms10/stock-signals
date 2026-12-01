@@ -156,6 +156,14 @@ def _performance() -> None:
     if table.empty:
         st.info(f"Nothing recorded in {sheet}.")
         return
+    snap = state.snapshot()
+    ms = getattr(snap, "main_status", None) or {}
+    enter, exit_ = getattr(snap, "enter_rank", 15), getattr(snap, "exit_rank", 30)
+    table = table.copy()
+    table.insert(2, "status", [mr.status_now(ms.get(s), enter, exit_)
+                               for s in table["symbol"]])
+    table.insert(4, "rank_now", [(ms.get(s) or {}).get("rank")
+                                 for s in table["symbol"]])
     rebuilt = meta["recorded_on"] and meta["recorded_on"] > meta["price_date"] \
         + pd.Timedelta(days=7)
     st.caption(
@@ -200,7 +208,8 @@ def _performance() -> None:
 
     st.dataframe(
         table.rename(columns={
-            "symbol": "Stock", "list": "On list", "rank_main": "Main rank",
+            "symbol": "Stock", "list": "On list", "status": "Status now",
+            "rank_now": "Rank now", "rank_main": "Main rank",
             "rank_cmp": "Cmp rank", "rec_price": "Price then",
             "last_price": "Price now", "last_date": "As of", "ret_pct": "Return",
             "bench_pct": "Index", "excess_pct": "vs index",
@@ -208,7 +217,17 @@ def _performance() -> None:
         hide_index=True, width="stretch",
         height=min(38 + 35 * len(table), 900),
         column_config={
-            "Main rank": st.column_config.NumberColumn(format="%d"),
+            "Status now": st.column_config.TextColumn(
+                help=f"The strategy's rule on today's ranking (data through "
+                     f"{snap.as_of}), checked at each monthly rebalance: "
+                     f"enter in the top {enter}; hold but add nothing from "
+                     f"{enter + 1} to {exit_}; exit past {exit_} or below the "
+                     "200-day average. Outside universe = no longer among the "
+                     "most liquid stocks ranked, which is not an exit signal."),
+            "Rank now": st.column_config.NumberColumn(
+                format="%d", help="Main-lookback rank today; blank if unranked"),
+            "Main rank": st.column_config.NumberColumn(
+                format="%d", help="Main-lookback rank on the recorded day"),
             "Cmp rank": st.column_config.NumberColumn(format="%d"),
             "Price then": st.column_config.NumberColumn(
                 format="₹%.2f", help="As recorded on the day"),

@@ -45,3 +45,15 @@ def test_performance_measures_from_price_date_against_index(monkeypatch):
 def test_months_empty_when_nothing_recorded(tmp_path):
     assert mr.months(tmp_path / "none.xlsx") == []
     assert mr.recent_symbols(path=tmp_path / "none.xlsx") == set()
+
+
+def test_status_now_follows_enter_and_exit_ranks():
+    s = mr.status_now
+    assert s({"rank": 15, "why": "ranked"}) == "Enter / hold"
+    assert s({"rank": 16, "why": "ranked"}) == "Hold (no new entry)"
+    assert s({"rank": 30, "why": "ranked"}) == "Hold (no new entry)"
+    assert s({"rank": 31, "why": "ranked"}) == "Exit: rank past 30"
+    assert s({"rank": None, "why": "below_200dma"}) == "Exit: below 200 DMA"
+    assert s({"rank": None, "why": "too_little_history"}).startswith("Unranked")
+    # Dropping out of the liquid universe is not an exit signal.
+    assert s(None) == "Unranked: outside universe"

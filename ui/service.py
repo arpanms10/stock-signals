@@ -59,6 +59,12 @@ class Snapshot:
     lookbacks: list[int] = field(default_factory=list)
     # Every name top-n on either lookback, with rank and score on both.
     momentum_table: list[dict] = field(default_factory=list)
+    # Where every stock in the ranked universe stands on the main lookback:
+    # {symbol: {"rank": int | None, "why": "ranked" | "below_200dma" |
+    # "too_little_history"}}. A symbol missing here is outside the universe.
+    main_status: dict = field(default_factory=dict)
+    enter_rank: int = 15
+    exit_rank: int = 30
 
 
 def _levels(row, cfg) -> dict:
@@ -132,6 +138,19 @@ def build(universe: str = "nifty200", universe_size: int = 200,
         in_both = set(mom.common_top({lbs[0]: ranked, lbs[1]: alt},
                                      cfg["momentum_strategy"]["n_hold"]))
     rank_of = dict(zip(ranked.get("symbol", []), ranked.get("rank", [])))
+    main_status: dict[str, dict] = {}
+    if not panel.empty:
+        last = panel[(panel["date"] == max(panel["date"]))
+                     & panel["symbol"].isin(equities)]
+        col = "ram" if cfg["momentum_strategy"].get("risk_adjusted", True) else "mom"
+        for r in last.itertuples(index=False):
+            sym = r.symbol
+            if sym in rank_of:
+                main_status[sym] = {"rank": int(rank_of[sym]), "why": "ranked"}
+            elif pd.isna(getattr(r, col)):
+                main_status[sym] = {"rank": None, "why": "too_little_history"}
+            else:
+                main_status[sym] = {"rank": None, "why": "below_200dma"}
     mom_of = dict(zip(ranked.get("symbol", []), ranked.get("mom", [])))
     liq = bc.liquidity_ranks(mkt, as_of) if days else {}
     qual = fu.score_all(sorted(set(allsyms)), sectors)
@@ -339,7 +358,9 @@ def build(universe: str = "nifty200", universe_size: int = 200,
                     regime=regime, regime_detail=detail, split=split,
                     uncovered=uncovered, warnings=warnings,
                     sector_exposure=sector_exposure, lookbacks=lbs,
-                    momentum_table=momentum_table)
+                    momentum_table=momentum_table, main_status=main_status,
+                    enter_rank=cfg["momentum_strategy"].get("enter_rank", 15),
+                    exit_rank=cfg["momentum_strategy"].get("exit_rank", 30))
 
 
 def freshness_checks(con=None, mkt=None) -> list[dict]:

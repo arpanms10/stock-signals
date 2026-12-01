@@ -116,6 +116,32 @@ def performance(month: pd.DataFrame, con=None) -> tuple[pd.DataFrame, dict]:
         "name": bench_name, "start": start, "last_date": b_last, "ret_pct": b_ret}
 
 
+def status_now(info: dict | None, enter_rank: int = 15,
+               exit_rank: int = 30) -> str:
+    """The strategy's verdict on a recorded pick today, from its current
+    main-lookback standing (ui.service.Snapshot.main_status).
+
+    Enter while in the top `enter_rank`; hold (no new money) up to
+    `exit_rank`; exit past it or below the 200 DMA, which takes a stock out
+    of the ranking. Outside the ranked universe is not an exit signal -- the
+    stock is simply not measured -- so it says so rather than guessing.
+    """
+    if info is None:
+        return "Unranked: outside universe"
+    if info.get("why") == "below_200dma":
+        return "Exit: below 200 DMA"
+    if info.get("why") == "too_little_history":
+        return "Unranked: too little history"
+    r = info.get("rank")
+    if r is None:
+        return "Unranked: outside universe"
+    if r <= enter_rank:
+        return "Enter / hold"
+    if r <= exit_rank:
+        return "Hold (no new entry)"
+    return f"Exit: rank past {exit_rank}"
+
+
 def summary(table: pd.DataFrame, n_hold: int | None = None) -> pd.DataFrame:
     """Equal-weight averages by group: everything, each list, and the main
     ranking's top n (what the monthly strategy would actually hold)."""
