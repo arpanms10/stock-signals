@@ -53,11 +53,8 @@ def render() -> None:
         if held_only:
             view = view[view["held"]]
 
-        since = _since(mr.PATH.stat().st_mtime if mr.PATH.exists() else 0.0)
-        view = view.assign(
-            link=[SCREENER.format(s) for s in view["symbol"]],
-            rec_since=[(since.get(s) or {}).get("since") for s in view["symbol"]],
-            rec_months=[(since.get(s) or {}).get("months") for s in view["symbol"]])
+        view = state.with_momentum_since(view).assign(
+            link=[SCREENER.format(s) for s in view["symbol"]])
         cols = ["symbol", "status", "rec_since", "rec_months", "rank_main", "score_main", "rank_cmp",
                 "score_cmp", "price", "ret_main", "ret_cmp", "ret_1m", "vol",
                 "quality", "quality_note", "link", "results", "sector", "held"]
@@ -143,11 +140,6 @@ def _fetch_missing(t: pd.DataFrame) -> None:
     if c2.button(f"Fetch {len(missing)}", key="mom_fetch_fund", width="stretch"):
         state.run_and_reload("Fetch fundamentals",
                              ["scripts/fetch_fundamentals.py", "--symbols", *missing])
-
-
-@st.cache_data(ttl=900, show_spinner=False)
-def _since(mtime: float) -> dict:
-    return mr.recommended_since()
 
 
 @st.cache_data(ttl=900, show_spinner="Measuring the recorded picks...")

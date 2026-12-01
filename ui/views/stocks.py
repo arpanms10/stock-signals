@@ -260,16 +260,23 @@ def _bucket_tables(h: pd.DataFrame, book_value: float) -> None:
                     "for the names you mean to hold that way in "
                     "`config/holdings.xlsx`, then reload.")
             continue
-        t = state.with_results(state.with_quality_note(grp)).copy()
+        t = state.with_momentum_since(
+            state.with_results(state.with_quality_note(grp))).copy()
         t["pct_of_bucket"] = 100 * t["value"] / val if val else 0.0
+        cols = ["symbol", "action", "value", "pct_of_book", "pct_of_bucket",
+                "pnl_pct", "quality", "quality_note", "results", "rank",
+                "rec_since", "bucket_why"]
+        # Only when a holding has been on the momentum list: a column blank on
+        # every row reads as broken.
+        if t["rec_since"].isna().all():
+            cols.remove("rec_since")
         st.dataframe(
-            t[["symbol", "action", "value", "pct_of_book", "pct_of_bucket",
-               "pnl_pct", "quality", "quality_note", "results", "rank",
-               "bucket_why"]]
+            t[cols]
             .rename(columns={"symbol": "Symbol", "action": "Verdict",
                              "pct_of_book": "% book", "pct_of_bucket": "% bucket",
                              "pnl_pct": "P&L %", "quality": "Quality",
-                             "rank": "Rank", "bucket_why": "Why this bucket"})
+                             "rank": "Rank", "rec_since": "Recommended",
+                             "bucket_why": "Why this bucket"})
             .sort_values("value", ascending=False),
             hide_index=True, width='stretch', key=f"bucket_table_{b}",
             column_config={
@@ -282,6 +289,13 @@ def _bucket_tables(h: pd.DataFrame, book_value: float) -> None:
                     min_value=0, max_value=100, format="%d"),
                 "quality_note": state.QUALITY_NOTE,
                 "results": state.RESULTS_COL,
+                "Recommended": st.column_config.DateColumn(
+                    format="DD MMM YYYY",
+                    help="When this stock went on the monthly momentum list, "
+                         "counting back through consecutive months (see the "
+                         "Momentum page). Blank: not on the latest recorded "
+                         "list. This is when the list named it, not when "
+                         "you bought it."),
                 "Why this bucket": st.column_config.TextColumn(width="medium"),
             })
 

@@ -150,6 +150,32 @@ def with_results(df: pd.DataFrame) -> pd.DataFrame:
     return df.assign(results=[b.get(s, "") for s in df["symbol"]])
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def _momentum_since(mtime: float) -> dict:
+    from records import momentum_record as mr
+    try:
+        return mr.recommended_since()
+    except Exception:
+        return {}
+
+
+def momentum_since() -> dict:
+    """{symbol: {"since", "months"}} for the latest recorded momentum list;
+    re-read whenever history/momentum_picks.xlsx changes."""
+    from records import momentum_record as mr
+    return _momentum_since(mr.PATH.stat().st_mtime if mr.PATH.exists() else 0.0)
+
+
+def with_momentum_since(df: pd.DataFrame) -> pd.DataFrame:
+    """Adds rec_since / rec_months: when the stock went on the momentum list."""
+    if df.empty or "symbol" not in df:
+        return df
+    since = momentum_since()
+    return df.assign(
+        rec_since=[(since.get(s) or {}).get("since") for s in df["symbol"]],
+        rec_months=[(since.get(s) or {}).get("months") for s in df["symbol"]])
+
+
 def with_quality_note(df: pd.DataFrame) -> pd.DataFrame:
     """The note column, empty where there is a score.
 
