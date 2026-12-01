@@ -117,7 +117,7 @@ def performance(month: pd.DataFrame, con=None) -> tuple[pd.DataFrame, dict]:
 
 
 def status_now(info: dict | None, enter_rank: int = 15,
-               exit_rank: int = 30) -> str:
+               exit_rank: int = 30, comparison_only: bool = False) -> str:
     """The strategy's verdict on a recorded pick today, from its current
     main-lookback standing (ui.service.Snapshot.main_status).
 
@@ -137,6 +137,10 @@ def status_now(info: dict | None, enter_rank: int = 15,
         return "Unranked: outside universe"
     if r <= enter_rank:
         return "Enter / hold"
+    if comparison_only:
+        # On the list for the comparison lookback alone: the main rule never
+        # bought it, so "exit" would mislead.
+        return "Comparison only"
     if r <= exit_rank:
         return "Hold (no new entry)"
     return f"Exit: rank past {exit_rank}"
@@ -203,3 +207,47 @@ def recommended_since(path: Path = PATH) -> dict[str, dict]:
             since, n = day, n + 1
         out[sym] = {"since": since, "months": n}
     return out
+
+
+def sheet_for(month_start: dt.date) -> str:
+    """Tab name for the month a list is FOR, like "Dec 2026"."""
+    return f"{month_start:%b %Y}"
+
+
+def month_plan(today: dt.date, market_days: list) -> dict:
+    """Which list today's month should show, and whether it can be made yet.
+
+    A month's list is ranked once, on the previous month's last close -- the
+    December list on the 30 Nov close -- and then held for the whole month.
+    Making it again on the 15th gives the same list, because it is still
+    ranked on that same close.
+
+    `ready` is False until the store has the previous month's last trading
+    day: either a day in this month is already in (so the month-end close
+    must be too), or the latest day reaches the previous month's last
+    weekday. A holiday on that weekday just means waiting for this month's
+    first close.
+
+    Returns {sheet, month_start, upto (date | None), ready, latest}.
+    """
+    days = sorted(d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d))
+                  for d in market_days)
+    first = today.replace(day=1)
+    prev_end = first - dt.timedelta(days=1)
+    last_weekday = prev_end - dt.timedelta(days=max(0, prev_end.weekday() - 4))
+    before = [d for d in days if d < first]
+    latest = days[-1] if days else None
+    upto = before[-1] if before else None
+    ready = bool(upto) and (latest >= first or upto >= last_weekday)
+    return {"sheet": sheet_for(first), "month_start": first, "upto": upto,
+            "ready": ready, "latest": latest}
+
+
+def current_list(today: dt.date | None = None, path: Path = PATH) -> str | None:
+    """The tab the main table shows: this month's if made, else the latest."""
+    today = today or dt.date.today()
+    sheets = months(path)
+    want = sheet_for(today.replace(day=1))
+    if want in sheets:
+        return want
+    return sheets[-1] if sheets else None

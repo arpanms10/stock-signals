@@ -77,3 +77,44 @@ def test_recommended_since_counts_the_current_unbroken_run(tmp_path):
     assert got["BBB"] == {"since": D(2026, 11, 20), "months": 1}   # left in Oct
     assert got["CCC"]["months"] == 1
     assert mr.recommended_since(tmp_path / "none.xlsx") == {}
+
+
+def test_month_plan_ranks_on_previous_month_end_close():
+    nov = ["2026-11-26", "2026-11-27", "2026-11-30"]
+    p = mr.month_plan(D(2026, 12, 1), nov)
+    assert p["sheet"] == "Dec 2026" and p["upto"] == D(2026, 11, 30) and p["ready"]
+    # Mid-month: still the same list, ranked on the same close.
+    p15 = mr.month_plan(D(2026, 12, 15), nov + ["2026-12-01", "2026-12-14"])
+    assert (p15["sheet"], p15["upto"], p15["ready"]) == ("Dec 2026", D(2026, 11, 30), True)
+
+
+def test_month_plan_waits_for_the_month_end_close():
+    # Prices not refreshed past Friday 27 Nov; Monday 30 Nov is the last weekday.
+    p = mr.month_plan(D(2026, 12, 1), ["2026-11-26", "2026-11-27"])
+    assert not p["ready"]
+    # Month ending on a Saturday: Friday's close is the month-end close.
+    p = mr.month_plan(D(2026, 11, 2), ["2026-10-29", "2026-10-30"])
+    assert p["sheet"] == "Nov 2026" and p["ready"] and p["upto"] == D(2026, 10, 30)
+    # A holiday on the last weekday: ready once this month's first close is in.
+    p = mr.month_plan(D(2026, 11, 3), ["2026-10-29", "2026-11-02"])
+    assert p["ready"] and p["upto"] == D(2026, 10, 29)
+
+
+def test_current_list_prefers_this_month_else_latest(tmp_path):
+    from openpyxl import Workbook
+    path = tmp_path / "picks.xlsx"
+    wb = Workbook(); wb.remove(wb.active)
+    for name in ["Oct 2026", "Nov 2026"]:
+        wb.create_sheet(name).append(["price_date", "symbol"])
+    wb.save(path)
+    assert mr.current_list(D(2026, 12, 1), path) == "Nov 2026"
+    assert mr.current_list(D(2026, 11, 15), path) == "Nov 2026"
+    assert mr.current_list(D(2026, 12, 1), tmp_path / "none.xlsx") is None
+
+
+def test_comparison_only_picks_are_not_told_to_exit():
+    s = mr.status_now
+    assert s({"rank": 45, "why": "ranked"}, comparison_only=True) == "Comparison only"
+    assert s({"rank": 9, "why": "ranked"}, comparison_only=True) == "Enter / hold"
+    assert s({"rank": None, "why": "below_200dma"},
+             comparison_only=True) == "Exit: below 200 DMA"

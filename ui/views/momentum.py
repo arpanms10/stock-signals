@@ -1,131 +1,277 @@
-"""Ideas › Momentum: every stock in the top band on either lookback.
+"""Ideas › Momentum: this month's momentum list, held for the month.
 
-The old Momentum tab, moved, with the ranking settings beside it.
+The main table is the month's list, ranked once on the previous month's last
+close (records/momentum_record.month_plan) and saved to
+history/momentum_picks.xlsx. It does not change during the month; only the
+live columns do -- price, return since the list, today's rank and the
+strategy's status (enter / hold / exit). Recompute makes the new month's list
+when it is due. Below it, every recorded month's performance.
 """
 from __future__ import annotations
+
+import datetime as dt
 
 import pandas as pd
 import streamlit as st
 
 from records import momentum_record as mr
-from ui import state
+from ui import service, state
 
 SCREENER = "https://www.screener.in/company/{}/"
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _plan(today: dt.date) -> dict:
+    from data import bhavcopy as bc
+    mkt = bc.connect(str(service.ROOT / "data" / "market.db"))
+    return mr.month_plan(today, bc.have_days(mkt))
+
+
+def _list_due() -> tuple[dict, bool]:
+    plan = _plan(dt.date.today())
+    return plan, plan["sheet"] not in mr.months()
+
+
+def _make_list(plan: dict, where=None) -> bool:
+    """Run the recorder with live output; it reloads the page on success."""
+    state.run_and_reload(f"Make the {plan['sheet']} list",
+                         ["scripts/record_momentum.py"], where)
+    return True
+
+
+def _on_recompute() -> bool:
+    _plan.clear()
+    plan, due = _list_due()
+    if due and plan["ready"]:
+        return _make_list(plan)
+    return False
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _quality(symbols: tuple[str, ...], mtime: float) -> dict:
+    from scoring import fundamentals as fu
+    q = fu.score_all(list(symbols))
+    return {s: (v.score, fu.quality_note(v)) for s, v in q.items()}
 
 
 def render() -> None:
     snap = state.snapshot()
     state.page_title("Momentum", f"Data through {snap.as_of} · market {snap.regime}")
     with st.expander("Ranking settings"):
-        state.ranking_settings()
-    lbs = getattr(snap, "lookbacks", None) or []
-    t = state.with_results(state.with_quality_note(
-        pd.DataFrame(getattr(snap, "momentum_table", None) or [])))
-    if len(lbs) < 2 or t.empty:
-        st.info("Needs a ranked universe and `compare_lookback_months` in "
-                "config/scoring.yaml. Press Recompute after a data refresh.")
+        state.ranking_settings(on_recompute=_on_recompute)
+
+    plan, due = _list_due()
+    if due:
+        _pending(plan)
+    sheet = mr.current_list()
+    if sheet is None:
+        st.info("No momentum list made yet. Press **Recompute** (under Ranking "
+                "settings) after a price refresh.")
     else:
-        a, b = lbs[0], lbs[1]
-        # Rows not exclusive to the comparison list are the main top band.
-        n_top = int((t["status"] != f"{b}M only").sum())
-        both = t[t["status"] == "Both"]
-        st.caption(
-            f"Every stock in the top {n_top} on either momentum lookback. "
-            f"**{a}M** is the main ranking: return from {a} months ago to 1 "
-            f"month ago, divided by volatility (a calm rise scores above a "
-            f"violent one of the same size). **{b}M** is the same on {b} "
-            "months, shown for comparison. *Both* = top band on each.")
+        _main_table(snap, sheet)
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric(f"Top {n_top} on both", f"{len(both)}")
-        m2.metric(f"{a}M only", f"{int((t['status'] == f'{a}M only').sum())}")
-        m3.metric(f"{b}M only", f"{int((t['status'] == f'{b}M only').sum())}")
-        m4.metric("Market regime", snap.regime,
-                  help="Shown for context only. Neither the advice nor the "
-                       "backtest changes in RISK-OFF.")
+    _performance()
 
-        f1, f2 = st.columns([3, 2])
-        pick = f1.segmented_control(
-            "Show", ["All", "Both", f"{a}M only", f"{b}M only"],
-            default="All", key="mom_filter")
-        held_only = f2.checkbox("Only what I hold", value=False, key="mom_held")
+    with st.expander("Today's live ranking (changes daily; not the list)"):
+        _live_ranking(snap)
+
+    with st.expander("How has each approach done?"):
+        st.markdown(
+            "Run the backtest on your own data to see: "
+            "`PYTHONPATH=. .venv/bin/python research/run_pit_momentum.py` "
+            "(add `--shuffle 10` for random-pick controls). "
+            "How to read the output is in `docs/validation.md`.")
+
+
+def _pending(plan: dict) -> None:
+    """This month's list is not made yet: say why, and offer to make it."""
+    prev = plan["month_start"] - dt.timedelta(days=1)
+    if not plan["ready"]:
+        st.warning(
+            f"The **{plan['sheet']}** list is ranked on {prev:%B}'s last close, "
+            f"and the latest price in the store is {plan['latest']}. Refresh "
+            "prices, then press Recompute. Until then the table shows the "
+            "previous list.")
+        return
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    c1.info(f"The **{plan['sheet']}** list is due: it will be ranked on the "
+            f"{plan['upto']:%d %b %Y} close and then held for the month. "
+            "Press Recompute or make it here (about a minute).")
+    if c2.button(f"Make {plan['sheet']} list", key="mom_make_list",
+                 width="stretch", type="primary"):
+        _make_list(plan)
+
+
+def _main_table(snap, sheet: str) -> None:
+    month = mr.load_month(sheet)
+    if month.empty:
+        st.info(f"The {sheet} list is empty.")
+        return
+    a = int(month["lookback_main"].iloc[0]) if "lookback_main" in month else 9
+    b = int(month["lookback_cmp"].iloc[0]) if "lookback_cmp" in month else 12
+    price_date = month["price_date"].iloc[0]
+    perf, bench, _, meta = _perf(sheet, mr.PATH.stat().st_mtime)
+    live = perf.set_index("symbol") if not perf.empty else pd.DataFrame()
+    ms = getattr(snap, "main_status", None) or {}
+    enter, exit_ = getattr(snap, "enter_rank", 15), getattr(snap, "exit_rank", 30)
+    held = {h["symbol"] for h in (snap.holdings or [])}
+    fpath = service.ROOT / "config" / "fundamentals.csv"
+    qual = _quality(tuple(sorted(month["symbol"].astype(str))),
+                    fpath.stat().st_mtime if fpath.exists() else 0.0)
+
+    t = month.rename(columns={"list": "status"}).copy()
+    cmp_label = f"{b}M only"
+    t["state"] = [mr.status_now(ms.get(s), enter, exit_, comparison_only=(l == cmp_label))
+                  for s, l in zip(t["symbol"], t["status"])]
+    t["rank_now"] = [(ms.get(s) or {}).get("rank") for s in t["symbol"]]
+    for col in ("last_price", "ret_pct", "excess_pct"):
+        t[col] = [live[col].get(s) if col in live else None for s in t["symbol"]]
+    t["quality"] = [qual.get(s, (None, None))[0] for s in t["symbol"]]
+    t["quality_note"] = [qual.get(s, (None, None))[1] or "" for s in t["symbol"]]
+    t["held"] = t["symbol"].isin(held)
+    t = state.with_momentum_since(state.with_results(t)).assign(
+        link=[SCREENER.format(s) for s in t["symbol"]])
+
+    this_month = sheet == mr.sheet_for(dt.date.today().replace(day=1))
+    st.markdown(f"#### {sheet} list")
+    st.caption(
+        f"Ranked once on the **{price_date:%d %b %Y}** close and held for the "
+        "month: the stocks, ranks and scores do not change until next month's "
+        "list. Live columns (Status now, Rank now, Price now, Return) use the "
+        f"latest close, {snap.as_of}. **{a}M** is the main ranking: return "
+        f"from {a} months ago to 1 month ago, divided by volatility. **{b}M** "
+        f"is the same on {b} months, for comparison. *Both* = top band on each."
+        + ("" if this_month else " This is last month's list; this month's is "
+           "not made yet."))
+
+    n_exit = int(t["state"].str.startswith("Exit").sum())
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Both", f"{int((t['status'] == 'Both').sum())}",
+              help=f"Top band on {a}M and {b}M")
+    m2.metric(f"{a}M only / {b}M only",
+              f"{int((t['status'] == f'{a}M only').sum())} / "
+              f"{int((t['status'] == cmp_label).sum())}")
+    m3.metric("Exit signals now", f"{n_exit}",
+              help=f"Past rank {exit_} or below the 200-day average on the "
+                   "latest close. The strategy acts on them at the monthly "
+                   "rebalance.")
+    m4.metric("Market regime", snap.regime,
+              help="Shown for context only. Neither the advice nor the "
+                   "backtest changes in RISK-OFF.")
+
+    f1, f2 = st.columns([3, 2])
+    pick = f1.segmented_control(
+        "Show", ["All", "Both", f"{a}M only", cmp_label, "Exit signals"],
+        default="All", key="mom_filter")
+    held_only = f2.checkbox("Only what I hold", value=False, key="mom_held")
+    if pick == "Exit signals":
+        view = t[t["state"].str.startswith("Exit")]
+    else:
         view = t if pick in (None, "All") else t[t["status"] == pick]
-        if held_only:
-            view = view[view["held"]]
+    if held_only:
+        view = view[view["held"]]
 
-        view = state.with_momentum_since(view).assign(
-            link=[SCREENER.format(s) for s in view["symbol"]])
-        cols = ["symbol", "status", "rec_since", "rec_months", "rank_main", "score_main", "rank_cmp",
-                "score_cmp", "price", "ret_main", "ret_cmp", "ret_1m", "vol",
-                "quality", "quality_note", "link", "results", "sector", "held"]
-        # The note only explains a blank Quality bar; drop it when none is blank.
-        if not (view["quality_note"] != "").any():
-            cols.remove("quality_note")
-        st.dataframe(
-            view[cols]
-            .rename(columns={
-                "symbol": "Stock", "status": "On list",
-                "rank_main": f"{a}M rank", "score_main": f"{a}M score",
-                "rank_cmp": f"{b}M rank", "score_cmp": f"{b}M score",
-                "price": "Price", "ret_main": f"{a}M %", "ret_cmp": f"{b}M %",
-                "ret_1m": "1M %", "vol": "Vol %", "quality": "Quality",
-                "sector": "Sector", "held": "Held", "link": "Fundamentals",
-                "rec_since": "Recommended", "rec_months": "Months"}),
-            hide_index=True, width='stretch',
-            height=min(38 + 35 * len(view), 1100),
-            column_config={
-                f"{a}M rank": st.column_config.NumberColumn(
-                    format="%d", help=f"Main ranking ({a}-1 momentum)"),
-                f"{a}M score": st.column_config.NumberColumn(
-                    format="%.0f", help=f"Return from {a} months ago to 1 "
-                                        "month ago, divided by volatility"),
-                f"{b}M rank": st.column_config.NumberColumn(
-                    format="%d", help=f"Rank on {b}-1 momentum; blank if the "
-                                      "stock does not qualify there"),
-                f"{b}M score": st.column_config.NumberColumn(
-                    format="%.0f", help=f"Return from {b} months ago to 1 "
-                                        "month ago, divided by volatility"),
-                "Price": st.column_config.NumberColumn(format="₹%.2f"),
-                f"{a}M %": st.column_config.NumberColumn(
-                    format="%.1f%%", help=f"Plain price return, last {a} months"),
-                f"{b}M %": st.column_config.NumberColumn(
-                    format="%.1f%%", help=f"Plain price return, last {b} months"),
-                "1M %": st.column_config.NumberColumn(
-                    format="%.1f%%", help="Last month. Left out of both scores: "
-                                          "short-term moves tend to reverse"),
-                "Vol %": st.column_config.NumberColumn(
-                    format="%.0f%%", help="Annualised volatility, last year"),
-                "Quality": st.column_config.ProgressColumn(
-                    min_value=0, max_value=100, format="%d"),
-                "Recommended": st.column_config.DateColumn(
-                    format="DD MMM YYYY",
-                    help="Price date of the monthly record that first put this "
-                         "stock on the list, counting back through consecutive "
-                         "months -- if it dropped off and came back, the date "
-                         "restarts. Blank: joined since the last record (the "
-                         "weekly job records once a month)."),
-                "Months": st.column_config.NumberColumn(
-                    format="%d", help="Consecutive monthly records it has been on"),
-                "quality_note": state.QUALITY_NOTE,
-                "Fundamentals": st.column_config.LinkColumn(
-                    display_text="screener.in",
-                    help="The company's results, ratios and shareholding on "
-                         "screener.in -- the detail behind the Quality score"),
-                "results": state.RESULTS_COL,
-                "Held": st.column_config.CheckboxColumn(),
-            })
-        st.caption("Scores are only comparable within one column: a 9M and a "
-                   "12M score measure different windows.")
-        _fetch_missing(t)
+    cols = ["symbol", "status", "state", "rec_since", "rec_months", "rank_main",
+            "rank_now", "score_main", "rank_cmp", "score_cmp", "price",
+            "last_price", "ret_pct", "excess_pct", "ret_main_pct", "ret_cmp_pct",
+            "ret_1m_pct", "vol_pct", "quality", "quality_note", "link",
+            "results", "sector", "held"]
+    if not (view["quality_note"] != "").any():
+        cols.remove("quality_note")
+    st.dataframe(
+        view[cols].rename(columns={
+            "symbol": "Stock", "status": "On list", "state": "Status now",
+            "rec_since": "Recommended", "rec_months": "Months",
+            "rank_main": f"{a}M rank", "rank_now": "Rank now",
+            "score_main": f"{a}M score", "rank_cmp": f"{b}M rank",
+            "score_cmp": f"{b}M score", "price": "Price then",
+            "last_price": "Price now", "ret_pct": "Return", "excess_pct": "vs index",
+            "ret_main_pct": f"{a}M %", "ret_cmp_pct": f"{b}M %",
+            "ret_1m_pct": "1M %", "vol_pct": "Vol %", "quality": "Quality",
+            "sector": "Sector", "held": "Held", "link": "Fundamentals"}),
+        hide_index=True, width="stretch",
+        height=min(38 + 35 * len(view), 1100), key="mom_main_table",
+        column_config={
+            "Status now": st.column_config.TextColumn(
+                help=f"The strategy's rule on the latest close: enter in the "
+                     f"top {enter} of the {a}M ranking; hold but add nothing "
+                     f"from {enter + 1} to {exit_}; exit past {exit_} or below "
+                     "the 200-day average. Comparison only = on the list for "
+                     f"{b}M alone and not in the {a}M top {enter}. Outside "
+                     "universe = no longer among the most liquid stocks "
+                     "ranked, which is not an exit signal."),
+            "Recommended": st.column_config.DateColumn(
+                format="DD MMM YYYY",
+                help="Ranking date of the first monthly list in this stock's "
+                     "current run of consecutive months; dropping off restarts it"),
+            "Months": st.column_config.NumberColumn(
+                format="%d", help="Consecutive monthly lists it has been on"),
+            f"{a}M rank": st.column_config.NumberColumn(
+                format="%d", help=f"Rank when the list was made ({a}-1 momentum)"),
+            "Rank now": st.column_config.NumberColumn(
+                format="%d", help=f"{a}M rank on the latest close; blank if unranked"),
+            f"{a}M score": st.column_config.NumberColumn(
+                format="%.0f", help=f"Return from {a} months ago to 1 month "
+                                    "ago, divided by volatility"),
+            f"{b}M rank": st.column_config.NumberColumn(
+                format="%d", help=f"Rank on {b}-1 momentum when the list was made"),
+            f"{b}M score": st.column_config.NumberColumn(format="%.0f"),
+            "Price then": st.column_config.NumberColumn(
+                format="₹%.2f", help="Close the list was ranked on"),
+            "Price now": st.column_config.NumberColumn(format="₹%.2f"),
+            "Return": st.column_config.NumberColumn(
+                format="%+.1f%%", help="Since the list's close, split/bonus-adjusted"),
+            "vs index": st.column_config.NumberColumn(
+                format="%+.1f", help=f"Return minus {bench.get('name') or 'the index'}"
+                                     " over the same dates, in points"),
+            f"{a}M %": st.column_config.NumberColumn(
+                format="%.1f%%", help=f"Plain price return, {a} months to the list date"),
+            f"{b}M %": st.column_config.NumberColumn(
+                format="%.1f%%", help=f"Plain price return, {b} months to the list date"),
+            "1M %": st.column_config.NumberColumn(
+                format="%.1f%%", help="Last month before the list. Left out of "
+                                      "both scores: short-term moves tend to reverse"),
+            "Vol %": st.column_config.NumberColumn(
+                format="%.0f%%", help="Annualised volatility, year to the list date"),
+            "Quality": st.column_config.ProgressColumn(
+                min_value=0, max_value=100, format="%d"),
+            "quality_note": state.QUALITY_NOTE,
+            "Fundamentals": st.column_config.LinkColumn(
+                display_text="screener.in",
+                help="The company's results, ratios and shareholding on "
+                     "screener.in -- the detail behind the Quality score"),
+            "results": state.RESULTS_COL,
+            "Held": st.column_config.CheckboxColumn(),
+        })
+    st.caption("Scores are only comparable within one column: a 9M and a "
+               "12M score measure different windows.")
+    _fetch_missing(t)
 
-        _performance()
 
-        with st.expander("How has each approach done?"):
-            st.markdown(
-                "Run the backtest on your own data to see: "
-                "`PYTHONPATH=. .venv/bin/python research/run_pit_momentum.py` "
-                "(add `--shuffle 10` for random-pick controls). "
-                "How to read the output is in `docs/validation.md`.")
+def _live_ranking(snap) -> None:
+    """Today's top band, recomputed on every refresh -- for reference only."""
+    lbs = getattr(snap, "lookbacks", None) or []
+    t = pd.DataFrame(getattr(snap, "momentum_table", None) or [])
+    if len(lbs) < 2 or t.empty:
+        st.caption("No live ranking: press Recompute after a data refresh.")
+        return
+    a, b = lbs[0], lbs[1]
+    st.caption("The top band on today's close. It moves every day; the list "
+               "above is what the strategy holds to for the month.")
+    st.dataframe(
+        t[["symbol", "status", "rank_main", "rank_cmp", "price", "ret_main",
+           "ret_1m", "sector"]].rename(columns={
+            "symbol": "Stock", "status": "On list", "rank_main": f"{a}M rank",
+            "rank_cmp": f"{b}M rank", "price": "Price", "ret_main": f"{a}M %",
+            "ret_1m": "1M %", "sector": "Sector"}),
+        hide_index=True, width="stretch",
+        column_config={
+            f"{a}M rank": st.column_config.NumberColumn(format="%d"),
+            f"{b}M rank": st.column_config.NumberColumn(format="%d"),
+            "Price": st.column_config.NumberColumn(format="₹%.2f"),
+            f"{a}M %": st.column_config.NumberColumn(format="%.1f%%"),
+            "1M %": st.column_config.NumberColumn(format="%.1f%%"),
+        })
 
 
 def _fetch_missing(t: pd.DataFrame) -> None:
@@ -148,7 +294,9 @@ def _perf(sheet: str, mtime: float):
     table, bench = mr.performance(month)
     n_hold = int(month["n_hold"].iloc[0]) if "n_hold" in month and len(month) else None
     meta = {"price_date": month["price_date"].iloc[0],
-            "recorded_on": month["recorded_on"].iloc[0], "n_hold": n_hold}
+            "recorded_on": month["recorded_on"].iloc[0], "n_hold": n_hold,
+            "lookback_cmp": int(month["lookback_cmp"].iloc[0])
+            if "lookback_cmp" in month else 12}
     return table, bench, mr.summary(table, n_hold), meta
 
 
@@ -171,8 +319,10 @@ def _performance() -> None:
     ms = getattr(snap, "main_status", None) or {}
     enter, exit_ = getattr(snap, "enter_rank", 15), getattr(snap, "exit_rank", 30)
     table = table.copy()
-    table.insert(2, "status", [mr.status_now(ms.get(s), enter, exit_)
-                               for s in table["symbol"]])
+    cmp_label = f"{meta.get('lookback_cmp', 12)}M only"
+    table.insert(2, "status", [mr.status_now(ms.get(s), enter, exit_,
+                                             comparison_only=(l == cmp_label))
+                               for s, l in zip(table["symbol"], table["list"])])
     table.insert(4, "rank_now", [(ms.get(s) or {}).get("rank")
                                  for s in table["symbol"]])
     rebuilt = meta["recorded_on"] and meta["recorded_on"] > meta["price_date"] \

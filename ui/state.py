@@ -69,7 +69,7 @@ def freshness() -> list[dict]:
                  "message": f"Could not read data freshness ({exc})."}]
 
 
-def ranking_settings(where=None) -> None:
+def ranking_settings(where=None, on_recompute=None) -> None:
     """Universe size and Recompute. They only change the ranked universe, so
     they sit on the pages that show it rather than on every page."""
     where = where or st
@@ -83,7 +83,10 @@ def ranking_settings(where=None) -> None:
         st.rerun()
     if cols[1].button("Recompute", width="stretch", key="recompute"):
         _load.clear()
-        st.rerun()
+        # A page hook may run a script with live output, which reloads the
+        # page itself on success and must stay on screen on failure.
+        if on_recompute is None or not on_recompute():
+            st.rerun()
 
 
 def run_and_reload(label: str, args: list[str], where=None) -> None:
