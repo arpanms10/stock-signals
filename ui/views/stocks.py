@@ -275,7 +275,7 @@ def _bucket_tables(h: pd.DataFrame, book_value: float) -> None:
             .rename(columns={"symbol": "Symbol", "action": "Verdict",
                              "pct_of_book": "% book", "pct_of_bucket": "% bucket",
                              "pnl_pct": "P&L %", "quality": "Quality",
-                             "rank": "Rank", "rec_since": "Recommended",
+                             "rank": "Rank", "rec_since": "On momentum list since",
                              "bucket_why": "Why this bucket"})
             .sort_values("value", ascending=False),
             hide_index=True, width='stretch', key=f"bucket_table_{b}",
@@ -289,7 +289,7 @@ def _bucket_tables(h: pd.DataFrame, book_value: float) -> None:
                     min_value=0, max_value=100, format="%d"),
                 "quality_note": state.QUALITY_NOTE,
                 "results": state.RESULTS_COL,
-                "Recommended": st.column_config.DateColumn(
+                "On momentum list since": st.column_config.DateColumn(
                     format="DD MMM YYYY",
                     help="When this stock went on the monthly momentum list, "
                          "counting back through consecutive months (see the "

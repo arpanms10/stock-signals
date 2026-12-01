@@ -144,13 +144,16 @@ def _main_table(snap, sheet: str) -> None:
         + ("" if this_month else " This is last month's list; this month's is "
            "not made yet."))
 
+    # First month on the list: no earlier consecutive list named it.
+    t["new"] = t["rec_months"].fillna(1).astype(int) == 1
     n_exit = int(t["state"].str.startswith("Exit").sum())
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Both", f"{int((t['status'] == 'Both').sum())}",
-              help=f"Top band on {a}M and {b}M")
-    m2.metric(f"{a}M only / {b}M only",
-              f"{int((t['status'] == f'{a}M only').sum())} / "
-              f"{int((t['status'] == cmp_label).sum())}")
+    m1.metric("On the list", f"{len(t)}",
+              help=f"{int((t['status'] == 'Both').sum())} on both lookbacks, "
+                   f"{int((t['status'] == f'{a}M only').sum())} {a}M only, "
+                   f"{int((t['status'] == cmp_label).sum())} {b}M only")
+    m2.metric("New this month", f"{int(t['new'].sum())}",
+              help="First month on the list; the rest were on last month's too")
     m3.metric("Exit signals now", f"{n_exit}",
               help=f"Past rank {exit_} or below the 200-day average on the "
                    "latest close. The strategy acts on them at the monthly "
@@ -161,17 +164,20 @@ def _main_table(snap, sheet: str) -> None:
 
     f1, f2 = st.columns([3, 2])
     pick = f1.segmented_control(
-        "Show", ["All", "Both", f"{a}M only", cmp_label, "Exit signals"],
+        "Show", ["All", "New this month", "Both", f"{a}M only", cmp_label,
+                 "Exit signals"],
         default="All", key="mom_filter")
     held_only = f2.checkbox("Only what I hold", value=False, key="mom_held")
     if pick == "Exit signals":
         view = t[t["state"].str.startswith("Exit")]
+    elif pick == "New this month":
+        view = t[t["new"]]
     else:
         view = t if pick in (None, "All") else t[t["status"] == pick]
     if held_only:
         view = view[view["held"]]
 
-    cols = ["symbol", "status", "state", "rec_since", "rec_months", "rank_main",
+    cols = ["symbol", "new", "status", "state", "rec_since", "rec_months", "rank_main",
             "rank_now", "score_main", "rank_cmp", "score_cmp", "price",
             "last_price", "ret_pct", "excess_pct", "ret_main_pct", "ret_cmp_pct",
             "ret_1m_pct", "vol_pct", "quality", "quality_note", "link",
@@ -181,7 +187,7 @@ def _main_table(snap, sheet: str) -> None:
     st.dataframe(
         view[cols].rename(columns={
             "symbol": "Stock", "status": "On list", "state": "Status now",
-            "rec_since": "Recommended", "rec_months": "Months",
+            "new": "New", "rec_since": "On list since", "rec_months": "Months",
             "rank_main": f"{a}M rank", "rank_now": "Rank now",
             "score_main": f"{a}M score", "rank_cmp": f"{b}M rank",
             "score_cmp": f"{b}M score", "price": "Price then",
@@ -200,10 +206,15 @@ def _main_table(snap, sheet: str) -> None:
                      f"{b}M alone and not in the {a}M top {enter}. Outside "
                      "universe = no longer among the most liquid stocks "
                      "ranked, which is not an exit signal."),
-            "Recommended": st.column_config.DateColumn(
+            "New": st.column_config.CheckboxColumn(
+                help="First month on the list. Unticked: also on last "
+                     "month's list, picked again this month"),
+            "On list since": st.column_config.DateColumn(
                 format="DD MMM YYYY",
-                help="Ranking date of the first monthly list in this stock's "
-                     "current run of consecutive months; dropping off restarts it"),
+                help="Every row is on this month's list. This is the ranking "
+                     "date of the first list in its current unbroken run of "
+                     "months -- how long the trend has held. Dropping off "
+                     "the list restarts it."),
             "Months": st.column_config.NumberColumn(
                 format="%d", help="Consecutive monthly lists it has been on"),
             f"{a}M rank": st.column_config.NumberColumn(
