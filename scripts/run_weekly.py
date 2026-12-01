@@ -84,6 +84,14 @@ def main() -> int:
                         ["scripts/run_market_ingest.py", "--years", "10"], log,
                         timeout=5400):
                 failures.append("market data")
+        # Once per month: the first run of a month records its picks, later
+        # runs that month leave them alone (scripts/record_momentum.py).
+        # Before the fundamentals fetch, which includes recorded picks, so a
+        # new month's names get quality scores in the same run.
+        if not step("Record momentum picks", ["scripts/record_momentum.py"], log,
+                    timeout=1800):
+            failures.append("momentum record")
+        if not args.skip_refresh:
             if not step("Refresh fundamentals", ["scripts/fetch_fundamentals.py"], log,
                         timeout=5400):
                 failures.append("fundamentals")
@@ -93,11 +101,6 @@ def main() -> int:
             advisor += ["--total-capital", str(args.portfolio)]
         if not step("Portfolio advisor", advisor, log, timeout=1800):
             failures.append("advisor")
-        # Once per month: the first run of a month records its picks, later
-        # runs that month leave them alone (scripts/record_momentum.py).
-        if not step("Record momentum picks", ["scripts/record_momentum.py"], log,
-                    timeout=1800):
-            failures.append("momentum record")
         # F&O: check NSE's endpoints still answer properly, then extend the
         # bhavcopy history and re-run the validation -- which rewrites the
         # hit rates and reach curves the live view quotes, so they never go

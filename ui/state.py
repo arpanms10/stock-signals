@@ -69,7 +69,7 @@ def freshness() -> list[dict]:
                  "message": f"Could not read data freshness ({exc})."}]
 
 
-def ranking_settings(where=None) -> None:
+def ranking_settings(where=None, on_recompute=None) -> None:
     """Universe size and Recompute. They only change the ranked universe, so
     they sit on the pages that show it rather than on every page."""
     where = where or st
@@ -83,7 +83,10 @@ def ranking_settings(where=None) -> None:
         st.rerun()
     if cols[1].button("Recompute", width="stretch", key="recompute"):
         _load.clear()
-        st.rerun()
+        # A page hook may run a script with live output, which reloads the
+        # page itself on success and must stay on screen on failure.
+        if on_recompute is None or not on_recompute():
+            st.rerun()
 
 
 def run_and_reload(label: str, args: list[str], where=None) -> None:
@@ -148,6 +151,32 @@ def with_results(df: pd.DataFrame) -> pd.DataFrame:
         return df
     b = results_badges(tuple(sorted(df["symbol"].astype(str))))
     return df.assign(results=[b.get(s, "") for s in df["symbol"]])
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _momentum_since(mtime: float) -> dict:
+    from records import momentum_record as mr
+    try:
+        return mr.recommended_since()
+    except Exception:
+        return {}
+
+
+def momentum_since() -> dict:
+    """{symbol: {"since", "months"}} for the latest recorded momentum list;
+    re-read whenever history/momentum_picks.xlsx changes."""
+    from records import momentum_record as mr
+    return _momentum_since(mr.PATH.stat().st_mtime if mr.PATH.exists() else 0.0)
+
+
+def with_momentum_since(df: pd.DataFrame) -> pd.DataFrame:
+    """Adds rec_since / rec_months: when the stock went on the momentum list."""
+    if df.empty or "symbol" not in df:
+        return df
+    since = momentum_since()
+    return df.assign(
+        rec_since=[(since.get(s) or {}).get("since") for s in df["symbol"]],
+        rec_months=[(since.get(s) or {}).get("months") for s in df["symbol"]])
 
 
 def with_quality_note(df: pd.DataFrame) -> pd.DataFrame:

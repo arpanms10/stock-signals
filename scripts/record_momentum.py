@@ -6,21 +6,29 @@ is the only honest way to measure how far the live picks drifted from the
 backtest -- the ranking code will have changed, and recomputing old months
 with new code measures the new code, not the advice you were given.
 
-Writes history/momentum_picks.xlsx, one tab per month named for the PRICE
-date ("Oct 2026"): every stock in the top band on either lookback (the
-dashboard's Momentum tab), with its ranks, scores, price and returns, plus the
-benchmark level, so a later run can compute each pick's return and its return
-over the index from the same starting point.
+Writes history/momentum_picks.xlsx, one tab per month named for the month
+the list is FOR ("Dec 2026"): every stock in the top band on either lookback,
+ranked on the PREVIOUS month's last close (the December list on the 30 Nov
+close), with its ranks, scores, price and returns, plus the benchmark level,
+so a later run can compute each pick's return and its return over the index
+from the same starting point.
 
-One tab per month -- the strategy rebalances monthly, and the first record of
-a month is the one that counts. Later runs that month do nothing unless
---force replaces that tab. New months are added as a new tab at the end.
+One tab per month -- the strategy rebalances monthly, and the list holds for
+the whole month (the dashboard's Momentum page shows it, with a live status).
+Later runs that month do nothing unless --force replaces that tab; because
+the ranking date is fixed at the month-end close, a forced rerun gives the
+same list. Until the previous month's last close is in the price store, the
+run waits and records nothing. Tabs before Dec 2026 were named for their
+price date instead (Oct 2026 = 2 Oct close, Nov 2026 = 20 Nov close).
 
 What you held is deliberately left out. This file is meant to live in git,
 and holdings do not.
 
     PYTHONPATH=. .venv/bin/python scripts/record_momentum.py
     PYTHONPATH=. .venv/bin/python scripts/record_momentum.py --force     # redo this month
+    PYTHONPATH=. .venv/bin/python scripts/record_momentum.py --as-of 2026-11-20 --sheet "Nov 2026"
+        # rebuild a lost month from prices up to that date (recorded_on stays
+        # today, so the record says it was rebuilt rather than taken live)
 """
 from __future__ import annotations
 import sys as _sys; from pathlib import Path as _P; _sys.path.insert(0, str(_P(__file__).resolve().parents[1]))  # run from anywhere
@@ -128,18 +136,39 @@ def main() -> None:
     ap.add_argument("--force", action="store_true",
                     help="replace this month's record instead of keeping it")
     ap.add_argument("--path", type=Path, default=HISTORY)
+    ap.add_argument("--as-of", type=dt.date.fromisoformat, default=None,
+                    help="rank on prices up to this date (YYYY-MM-DD), to "
+                         "rebuild a month whose record was lost; use with --sheet")
+    ap.add_argument("--sheet", default=None,
+                    help="tab to write with --as-of, e.g. \"Nov 2026\"")
     args = ap.parse_args()
 
+    from data import bhavcopy as bc
     from data import store
+    from records import momentum_record as mr
     from scoring import timing
     from ui import service
 
-    snap = service.build(universe_size=args.universe_size)
-    sheet = sheet_name(snap.as_of)
+    if args.as_of:
+        upto, sheet = args.as_of, args.sheet or sheet_name(args.as_of)
+    else:
+        mkt = bc.connect(str(Path(__file__).resolve().parents[1] / "data" / "market.db"))
+        plan = mr.month_plan(dt.date.today(), bc.have_days(mkt))
+        upto, sheet = plan["upto"], plan["sheet"]
+        if sheet in recorded_months(args.path) and not args.force:
+            print(f"'{sheet}' already recorded in {args.path} -- the list holds "
+                  f"for the whole month. Use --force to replace it.")
+            return
+        if not plan["ready"]:
+            print(f"'{sheet}' not made yet: it is ranked on the previous month's "
+                  f"last close, and the latest price in the store is "
+                  f"{plan['latest']}. Refresh prices, then run again.")
+            return
     if sheet in recorded_months(args.path) and not args.force:
-        print(f"'{sheet}' already recorded in {args.path} -- the first snapshot "
-              f"of the month is kept. Use --force to replace it.")
+        print(f"'{sheet}' already recorded in {args.path}. Use --force to replace it.")
         return
+
+    snap = service.build(universe_size=args.universe_size, upto=upto)
     if len(snap.lookbacks) < 2 or not snap.momentum_table:
         raise SystemExit("No momentum ranking to record -- refresh market data "
                          "first.")

@@ -31,15 +31,33 @@ on past data, see [validation](validation.md).
 
 ## Momentum history
 
-`scripts/record_momentum.py` saves the month's picks -- every stock in the top 15 on
-either lookback, with ranks, scores, the price on the day and the NIFTY 500
-level -- to `history/momentum_picks.xlsx`, one tab per month named like
-`Oct 2026`. Each new month is a new tab at the end. It records once per month
-(the first run of the month is kept; `--force` replaces that tab), and the
-Saturday job runs it.
+The Momentum page's main table is **this month's list**: every stock in the
+top 15 on either lookback, ranked **once** on the previous month's last close
+(the December list on the 30 Nov close) and then held for the whole month.
+Recompute does not change it mid-month; only the live columns move -- price
+now, return since the list, today's rank, and **Status now**:
 
-This lets you check later how the picks did from the prices on the day they
-were suggested. What you hold is not in the file.
+| Status now | Rule (on the latest close) |
+|---|---|
+| Enter / hold | top 15 on the 9M ranking |
+| Hold (no new entry) | rank 16-30: keep, add nothing |
+| Exit: rank past 30 / below 200 DMA | the exit rule; acted on at the monthly rebalance |
+| Comparison only | on the list for 12M alone, not in the 9M top 15 |
+| Unranked: outside universe | no longer among the most liquid stocks ranked -- not an exit |
+
+A new month's list is made by the first Recompute (or the Saturday job) once
+the previous month's last close is in the price store; until then the page
+shows the previous list and says what it is waiting for.
+
+`scripts/record_momentum.py` makes and saves the list -- ranks, scores, the
+price on the day and the NIFTY 500 level -- to `history/momentum_picks.xlsx`,
+one tab per month named for the month it is for (`Dec 2026`). It records once
+per month (`--force` replaces that tab, with the same ranking date, so the same
+list). Tabs before Dec 2026 were named for their price date instead (Oct 2026
+= 2 Oct close, Nov 2026 = 20 Nov close).
+
+The page's performance section measures every recorded month from its price
+date to the latest close, against the index. What you hold is not in the file.
 
 ## Fundamentals: NSE primary, Yahoo for the gaps
 
