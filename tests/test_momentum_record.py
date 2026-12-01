@@ -57,3 +57,23 @@ def test_status_now_follows_enter_and_exit_ranks():
     assert s({"rank": None, "why": "too_little_history"}).startswith("Unranked")
     # Dropping out of the liquid universe is not an exit signal.
     assert s(None) == "Unranked: outside universe"
+
+
+def test_recommended_since_counts_the_current_unbroken_run(tmp_path):
+    from openpyxl import Workbook
+    path = tmp_path / "picks.xlsx"
+    wb = Workbook(); wb.remove(wb.active)
+    months = [("Sep 2026", "2026-09-01", ["AAA", "BBB"]),
+              ("Oct 2026", "2026-10-02", ["AAA"]),
+              ("Nov 2026", "2026-11-20", ["AAA", "BBB", "CCC"])]
+    for name, day, syms in months:
+        ws = wb.create_sheet(name)
+        ws.append(["price_date", "symbol"])
+        for s in syms:
+            ws.append([day, s])
+    wb.save(path)
+    got = mr.recommended_since(path)
+    assert got["AAA"] == {"since": D(2026, 9, 1), "months": 3}
+    assert got["BBB"] == {"since": D(2026, 11, 20), "months": 1}   # left in Oct
+    assert got["CCC"]["months"] == 1
+    assert mr.recommended_since(tmp_path / "none.xlsx") == {}

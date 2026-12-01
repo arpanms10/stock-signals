@@ -168,3 +168,38 @@ def summary(table: pd.DataFrame, n_hold: int | None = None) -> pd.DataFrame:
             "up": 100 * (g["ret_pct"] > 0).mean(),
         })
     return pd.DataFrame(rows)
+
+
+def recommended_since(path: Path = PATH) -> dict[str, dict]:
+    """When each stock on the latest recorded month was first recommended.
+
+    Counts back through consecutive monthly records: a stock on the list in
+    Oct and Nov is "since Oct", but one on in Sep, off in Oct and back in Nov
+    is "since Nov" -- it left the list, so the older date no longer applies.
+    Returns {symbol: {"since": price date, "months": months on the list}}
+    for stocks in the latest month only.
+    """
+    sheets = months(path)
+    if not sheets:
+        return {}
+    by_month = []
+    for sheet in sheets:
+        try:
+            m = load_month(sheet, path)
+        except Exception:
+            continue
+        if m.empty:
+            continue
+        by_month.append((m["price_date"].iloc[0],
+                         set(m["symbol"].dropna().astype(str))))
+    if not by_month:
+        return {}
+    out: dict[str, dict] = {}
+    for sym in by_month[-1][1]:
+        since, n = by_month[-1][0], 0
+        for day, syms in reversed(by_month):
+            if sym not in syms:
+                break
+            since, n = day, n + 1
+        out[sym] = {"since": since, "months": n}
+    return out

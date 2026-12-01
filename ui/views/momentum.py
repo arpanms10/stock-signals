@@ -53,8 +53,12 @@ def render() -> None:
         if held_only:
             view = view[view["held"]]
 
-        view = view.assign(link=[SCREENER.format(s) for s in view["symbol"]])
-        cols = ["symbol", "status", "rank_main", "score_main", "rank_cmp",
+        since = _since(mr.PATH.stat().st_mtime if mr.PATH.exists() else 0.0)
+        view = view.assign(
+            link=[SCREENER.format(s) for s in view["symbol"]],
+            rec_since=[(since.get(s) or {}).get("since") for s in view["symbol"]],
+            rec_months=[(since.get(s) or {}).get("months") for s in view["symbol"]])
+        cols = ["symbol", "status", "rec_since", "rec_months", "rank_main", "score_main", "rank_cmp",
                 "score_cmp", "price", "ret_main", "ret_cmp", "ret_1m", "vol",
                 "quality", "quality_note", "link", "results", "sector", "held"]
         # The note only explains a blank Quality bar; drop it when none is blank.
@@ -68,7 +72,8 @@ def render() -> None:
                 "rank_cmp": f"{b}M rank", "score_cmp": f"{b}M score",
                 "price": "Price", "ret_main": f"{a}M %", "ret_cmp": f"{b}M %",
                 "ret_1m": "1M %", "vol": "Vol %", "quality": "Quality",
-                "sector": "Sector", "held": "Held", "link": "Fundamentals"}),
+                "sector": "Sector", "held": "Held", "link": "Fundamentals",
+                "rec_since": "Recommended", "rec_months": "Months"}),
             hide_index=True, width='stretch',
             height=min(38 + 35 * len(view), 1100),
             column_config={
@@ -95,6 +100,15 @@ def render() -> None:
                     format="%.0f%%", help="Annualised volatility, last year"),
                 "Quality": st.column_config.ProgressColumn(
                     min_value=0, max_value=100, format="%d"),
+                "Recommended": st.column_config.DateColumn(
+                    format="DD MMM YYYY",
+                    help="Price date of the monthly record that first put this "
+                         "stock on the list, counting back through consecutive "
+                         "months -- if it dropped off and came back, the date "
+                         "restarts. Blank: joined since the last record (the "
+                         "weekly job records once a month)."),
+                "Months": st.column_config.NumberColumn(
+                    format="%d", help="Consecutive monthly records it has been on"),
                 "quality_note": state.QUALITY_NOTE,
                 "Fundamentals": st.column_config.LinkColumn(
                     display_text="screener.in",
@@ -129,6 +143,11 @@ def _fetch_missing(t: pd.DataFrame) -> None:
     if c2.button(f"Fetch {len(missing)}", key="mom_fetch_fund", width="stretch"):
         state.run_and_reload("Fetch fundamentals",
                              ["scripts/fetch_fundamentals.py", "--symbols", *missing])
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _since(mtime: float) -> dict:
+    return mr.recommended_since()
 
 
 @st.cache_data(ttl=900, show_spinner="Measuring the recorded picks...")
